@@ -49,29 +49,38 @@ sonic_force_inline void Copy2Digs(char *dst, const char *src) {
 #endif
 
 sonic_force_inline char *Utoa_1_8(char *out, uint32_t val) {
-  uint32_t hi, lo, a, b, c, d, lz;
+  uint32_t hi, lo, a, b, c, d;
 
   if (val < 100) {  // 1 ~ 2 digits
-    lz = val < 10;
-    Copy2Digs(out, &kDigits[val * 2 + lz]);
-    out -= lz;
+    if (val < 10) {
+      *out = '0' + val;
+      return out + 1;
+    }
+    Copy2Digs(out, &kDigits[val * 2]);
     return out + 2;
   } else if (val < 10000) {  // 3 ~ 4 digits
     hi = val / 100;
     lo = val % 100;
-    lz = hi < 10;
-    Copy2Digs(out, &kDigits[hi * 2 + lz]);
-    out -= lz;
+    if (hi < 10) {
+      *out = '0' + hi;
+      Copy2Digs(out + 1, &kDigits[lo * 2]);
+      return out + 3;
+    }
+    Copy2Digs(out, &kDigits[hi * 2]);
     Copy2Digs(out + 2, &kDigits[lo * 2]);
     return out + 4;
   } else if (val < 1000000) {  // 5 ~ 6 digits
     hi = val / 10000;
     lo = val % 10000;
-    lz = hi < 10;
-    Copy2Digs(out, &kDigits[hi * 2 + lz]);
-    out -= lz;
     a = lo / 100;
     b = lo % 100;
+    if (hi < 10) {
+      *out = '0' + hi;
+      Copy2Digs(out + 1, &kDigits[a * 2]);
+      Copy2Digs(out + 3, &kDigits[b * 2]);
+      return out + 5;
+    }
+    Copy2Digs(out, &kDigits[hi * 2]);
     Copy2Digs(out + 2, &kDigits[a * 2]);
     Copy2Digs(out + 4, &kDigits[b * 2]);
     return out + 6;
@@ -82,9 +91,14 @@ sonic_force_inline char *Utoa_1_8(char *out, uint32_t val) {
     b = hi % 100;
     c = lo / 100;
     d = lo % 100;
-    lz = a < 10;
-    Copy2Digs(out, &kDigits[a * 2 + lz]);
-    out -= lz;
+    if (a < 10) {
+      *out = '0' + a;
+      Copy2Digs(out + 1, &kDigits[b * 2]);
+      Copy2Digs(out + 3, &kDigits[c * 2]);
+      Copy2Digs(out + 5, &kDigits[d * 2]);
+      return out + 7;
+    }
+    Copy2Digs(out, &kDigits[a * 2]);
     Copy2Digs(out + 2, &kDigits[b * 2]);
     Copy2Digs(out + 4, &kDigits[c * 2]);
     Copy2Digs(out + 6, &kDigits[d * 2]);
@@ -96,19 +110,27 @@ sonic_force_inline char *U64toa_17_20(char *out, uint64_t val) {
   uint64_t lo = val % 10000000000000000;
   uint32_t hi = (uint32_t)(val / 10000000000000000);
 
-  uint32_t aa, bb, lz;
-  if (hi < 100) {  // 2 digits
-    lz = hi < 10;
-    Copy2Digs(out, &kDigits[hi * 2 + lz]);
-    out += 2 - lz;
-  } else if (hi < 10000) {  // 4 digits like aabb
+  uint32_t aa, bb;
+  if (hi < 100) {  // 1 ~ 2 digits
+    if (hi < 10) {
+      *out = '0' + hi;
+      out += 1;
+    } else {
+      Copy2Digs(out, &kDigits[hi * 2]);
+      out += 2;
+    }
+  } else if (hi < 10000) {  // 3 ~ 4 digits like aabb
     aa = hi / 100;
     bb = hi % 100;
-    lz = aa < 10;
-    Copy2Digs(out, &kDigits[aa * 2 + lz]);
-    out -= lz;
-    Copy2Digs(out + 2, &kDigits[bb * 2]);
-    out += 4;
+    if (aa < 10) {
+      *out = '0' + aa;
+      Copy2Digs(out + 1, &kDigits[bb * 2]);
+      out += 3;
+    } else {
+      Copy2Digs(out, &kDigits[aa * 2]);
+      Copy2Digs(out + 2, &kDigits[bb * 2]);
+      out += 4;
+    }
   }
   return Utoa_16(lo, out);
 }

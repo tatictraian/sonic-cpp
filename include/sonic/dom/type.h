@@ -46,6 +46,12 @@ enum TypeFlag {
   // allocator arg
   kStringConst = ((uint8_t)(2 << 3)) | kString,  // xxx10_100, 20
 
+  // kRawConst: raw.p is not copied, so not need free, e.g. SetRaw without
+  // allocator arg
+  kRawConst = kRaw,  // xxx00_101, 5
+  // kRawFree: raw.p is copied and need free, e.g. SetRaw with allocator arg
+  kRawFree = ((uint8_t)(1 << 3)) | kRaw,  // xxx01_101, 13
+
 };  // 8 bits
 
 enum TypeInfo {

@@ -281,7 +281,7 @@ class DNode : public GenericNode<DNode<Allocator>> {
     if (nullptr == children()) {
       this->memberReserveImpl(16, alloc);
     }
-    if (getMapUnsfe()) return true;
+    if (getMapUnsafe()) return true;
     map_type* map = static_cast<map_type*>(alloc.Malloc(sizeof(map_type)));
     new (map) map_type(MAType(&alloc));
     // SetMap(map);
@@ -435,7 +435,22 @@ class DNode : public GenericNode<DNode<Allocator>> {
   DNode& setRawImpl(const char* s, size_t len) {
     this->destroy();
     this->raw.p = s;
-    this->setLength(len, kRaw);
+    this->setLength(len, kRawConst);
+    return *this;
+  }
+
+  DNode& setRawImpl(const char* s, size_t len, Allocator& alloc) {
+    this->destroy();
+    char* p = static_cast<char*>(alloc.Malloc(len));
+    if (p) {
+      std::memcpy(p, s, len);
+      this->raw.p = p;
+      this->setLength(len, kRawFree);
+    } else {
+      // Allocation failed, set as empty raw const
+      this->raw.p = "";
+      this->setLength(0, kRawConst);
+    }
     return *this;
   }
 
@@ -605,7 +620,7 @@ class DNode : public GenericNode<DNode<Allocator>> {
     return ((MetaNode*)(this->o.next.children))->map;
   }
 
-  sonic_force_inline map_type* getMapUnsfe() const {
+  sonic_force_inline map_type* getMapUnsafe() const {
     sonic_assert(this->IsObject());
     return ((MetaNode*)(this->o.next.children))->map;
   }
@@ -710,11 +725,11 @@ class DNode : public GenericNode<DNode<Allocator>> {
     if (nullptr == children()) {
       goto not_find;
     }
-    if (getMapUnsfe()) {
-      auto it = getMapUnsfe()->find(MSType(key.data(), key.size()));
-      if (it != getMapUnsfe()->end()) {
+    if (getMapUnsafe()) {
+      auto it = getMapUnsafe()->find(MSType(key.data(), key.size()));
+      if (it != getMapUnsafe()->end()) {
         m = memberBeginUnsafe() + it->second;
-        getMapUnsfe()->erase(it);
+        getMapUnsafe()->erase(it);
         goto find;
       }
 
@@ -854,6 +869,9 @@ class DNode : public GenericNode<DNode<Allocator>> {
       }
       case kStringFree:
         Allocator::Free((void*)(this->sv.p));
+        break;
+      case kRawFree:
+        Allocator::Free((void*)(this->raw.p));
         break;
       default:
         break;

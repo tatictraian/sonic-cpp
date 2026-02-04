@@ -577,7 +577,49 @@ TYPED_TEST(DocumentTest, SerializeOK) {
   }
 }
 
-TYPED_TEST(DocumentTest, SerializeSort) {}
+TYPED_TEST(DocumentTest, SerializeSort) {
+  using Document = TypeParam;
+  using NodeType = typename Document::NodeType;
+  using Allocator = typename Document::AllocatorType;
+
+  // Create a document with unsorted keys
+  Document doc;
+  doc.SetObject();
+  Allocator& alloc = doc.GetAllocator();
+
+  doc.AddMember("zebra", NodeType(1), alloc);
+  doc.AddMember("apple", NodeType(2), alloc);
+  doc.AddMember("mango", NodeType(3), alloc);
+
+  // Serialize without sorting - keys should be in insertion order
+  std::string unsorted = doc.template Dump<kSerializeDefault>();
+  EXPECT_EQ(unsorted, R"({"zebra":1,"apple":2,"mango":3})");
+
+  // Serialize with sorting - keys should be alphabetically sorted
+  std::string sorted = doc.template Dump<kSerializeSortKeys>();
+  EXPECT_EQ(sorted, R"({"apple":2,"mango":3,"zebra":1})");
+
+  // Test nested objects
+  Document nested;
+  nested.SetObject();
+  Allocator& alloc2 = nested.GetAllocator();
+
+  NodeType inner;
+  inner.SetObject();
+  inner.AddMember("z", NodeType(1), alloc2);
+  inner.AddMember("a", NodeType(2), alloc2);
+  nested.AddMember("outer_z", std::move(inner), alloc2);
+
+  NodeType inner2;
+  inner2.SetObject();
+  inner2.AddMember("y", NodeType(3), alloc2);
+  inner2.AddMember("b", NodeType(4), alloc2);
+  nested.AddMember("outer_a", std::move(inner2), alloc2);
+
+  std::string nested_sorted = nested.template Dump<kSerializeSortKeys>();
+  EXPECT_EQ(nested_sorted,
+            R"({"outer_a":{"b":4,"y":3},"outer_z":{"a":2,"z":1}})");
+}
 
 TYPED_TEST(DocumentTest, SonicErrorInvalidKey) {
   using DNode = typename TypeParam::NodeType;

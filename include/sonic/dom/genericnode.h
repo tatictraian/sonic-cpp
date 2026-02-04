@@ -474,6 +474,54 @@ class GenericNode {
   }
 
   /**
+   * @brief Set this node as raw JSON type with copied data.
+   * @param s string_view that contains raw JSON pointer and size.
+   * @param alloc Allocator which manages the copied memory.
+   * @return NodeType& Reference to this.
+   * @note The raw string must be valid JSON. The string is copied using
+   * the provided allocator.
+   */
+  NodeType& SetRaw(StringView s, alloc_type& alloc) {
+    return SetRaw(s.data(), s.size(), alloc);
+  }
+
+  /**
+   * @brief Set this node as raw JSON type with copied data.
+   * @param s raw JSON string pointer
+   * @param len raw JSON string length
+   * @param alloc Allocator which manages the copied memory.
+   * @return NodeType& Reference to this.
+   * @note The raw string must be valid JSON. The string is copied using
+   * the provided allocator.
+   */
+  NodeType& SetRaw(const char* s, size_t len, alloc_type& alloc) {
+    return downCast()->setRawImpl(s, len, alloc);
+  }
+
+  /**
+   * @brief Set this node as raw JSON type. The raw JSON string is NOT parsed.
+   * @param s string_view that contains raw JSON pointer and size.
+   * @return NodeType& Reference to this.
+   * @note The raw string must be valid JSON. This is useful for embedding
+   * pre-serialized JSON without parsing. The pointer must remain valid for
+   * the lifetime of this node.
+   */
+  NodeType& SetRaw(StringView s) { return SetRaw(s.data(), s.size()); }
+
+  /**
+   * @brief Set this node as raw JSON type. The raw JSON string is NOT parsed.
+   * @param s raw JSON string pointer
+   * @param len raw JSON string length
+   * @return NodeType& Reference to this.
+   * @note The raw string must be valid JSON. This is useful for embedding
+   * pre-serialized JSON without parsing. The pointer must remain valid for
+   * the lifetime of this node.
+   */
+  NodeType& SetRaw(const char* s, size_t len) {
+    return downCast()->setRawImpl(s, len);
+  }
+
+  /**
    * @brief Swap rhs and lhs.
    * @param rhs Another node.
    * @return NodeType& Reference to this.

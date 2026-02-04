@@ -798,4 +798,58 @@ TYPED_TEST(NodeTest, SourceAllocator) {
   EXPECT_TRUE(c.GetStringView() == a.GetStringView());
 }
 
+TYPED_TEST(NodeTest, SetRaw) {
+  using NodeType = TypeParam;
+  using Allocator = typename NodeType::alloc_type;
+  Allocator alloc;
+
+  // Test SetRaw with pointer (no copy)
+  {
+    const char* raw_json = R"({"nested":123,"arr":[1,2,3]})";
+    NodeType node;
+    node.SetRaw(raw_json, std::strlen(raw_json));
+    EXPECT_TRUE(node.IsRaw());
+    EXPECT_EQ(node.GetRaw(), raw_json);
+    EXPECT_EQ(node.Size(), std::strlen(raw_json));
+
+    // Serialize with raw value embedded
+    NodeType doc;
+    doc.SetObject();
+    doc.AddMember("name", NodeType("test", 4), alloc);
+
+    NodeType raw_node;
+    raw_node.SetRaw(raw_json, std::strlen(raw_json));
+    doc.AddMember("data", std::move(raw_node), alloc);
+
+    WriteBuffer wb;
+    doc.Serialize(wb);
+    std::string result = wb.ToString();
+    EXPECT_EQ(result, R"({"name":"test","data":{"nested":123,"arr":[1,2,3]}})");
+  }
+
+  // Test SetRaw with allocator (copies the string)
+  {
+    std::string raw_json = R"([1,2,3])";
+    NodeType node;
+    node.SetRaw(raw_json.data(), raw_json.size(), alloc);
+    EXPECT_TRUE(node.IsRaw());
+    EXPECT_EQ(node.Size(), raw_json.size());
+    // The pointer should be different (copied)
+    EXPECT_NE(node.GetRaw().data(), raw_json.data());
+
+    WriteBuffer wb;
+    node.Serialize(wb);
+    EXPECT_EQ(wb.ToString(), raw_json);
+  }
+
+  // Test SetRaw with StringView
+  {
+    StringView raw_json = R"({"key":"value"})";
+    NodeType node;
+    node.SetRaw(raw_json);
+    EXPECT_TRUE(node.IsRaw());
+    EXPECT_EQ(node.GetRaw(), raw_json);
+  }
+}
+
 }  // namespace
