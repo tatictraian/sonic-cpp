@@ -36,6 +36,11 @@ namespace internal {
 template <unsigned serializeFlags, typename NodeType>
 SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb);
 
+// Forward declaration for recursive pretty serialization
+template <unsigned serializeFlags, typename NodeType>
+SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
+                               size_t depth);
+
 // Helper to serialize a single value (used by sorted serialization)
 template <unsigned serializeFlags, typename NodeType>
 sonic_force_inline SonicError SerializeValue(const NodeType* node,
@@ -170,9 +175,222 @@ SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb) {
   return kErrorNone;
 }
 
+// Helper to write indentation
+sonic_force_inline void WriteIndent(WriteBuffer& wb, size_t depth) {
+  constexpr size_t kIndentSize = 2;  // 2 spaces per level
+  size_t spaces = depth * kIndentSize;
+  wb.Grow(spaces);
+  for (size_t i = 0; i < spaces; ++i) {
+    wb.PushUnsafe<char>(' ');
+  }
+}
+
+// Helper to serialize a single value with pretty printing
+template <unsigned serializeFlags, typename NodeType>
+sonic_force_inline SonicError SerializePrettyValue(const NodeType* node,
+                                                   WriteBuffer& wb,
+                                                   size_t depth) {
+  constexpr size_t kNumberSize = 33;
+  ssize_t rn = 0;
+  TypeFlag type = node->GetType();
+
+  if (node->IsString()) {
+    size_t str_len = node->Size();
+    long inc_len = str_len * 6 + 32 + 3;
+    wb.Grow(inc_len);
+    const char* str_ptr = node->GetStringView().data();
+    rn = internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
+    wb.PushSizeUnsafe<char>(rn);
+  } else if (node->IsNumber()) {
+    wb.Grow(kNumberSize);
+    if (type == kSint) {
+      rn = internal::I64toa(wb.End<char>(), node->GetInt64()) - wb.End<char>();
+    } else if (type == kUint) {
+      rn = internal::U64toa(wb.End<char>(), node->GetUint64()) - wb.End<char>();
+    } else {
+      rn = internal::F64toa(wb.End<char>(), node->GetDouble());
+      if (rn <= 0) return kSerErrorInfinity;
+    }
+    sonic_assert(rn > 0 && rn <= 32);
+    wb.PushSizeUnsafe<char>(rn);
+  } else if (type == kTrue || type == kFalse) {
+    if (type == kFalse) {
+      wb.Grow(5);
+      wb.PushUnsafe("false", 5);
+    } else {
+      wb.Grow(4);
+      wb.PushUnsafe("true", 4);
+    }
+  } else if (type == kNull) {
+    wb.Grow(4);
+    wb.PushUnsafe("null", 4);
+  } else if (node->IsObject() || node->IsArray()) {
+    return SerializePrettyImpl<serializeFlags>(node, wb, depth);
+  } else if (node->IsRaw()) {
+    size_t str_len = node->Size();
+    wb.Grow(str_len);
+    wb.PushUnsafe(node->GetRaw().data(), str_len);
+  } else {
+    return kSerErrorUnsupportedType;
+  }
+  return kErrorNone;
+}
+
+// Recursive implementation for pretty serialization
+template <unsigned serializeFlags, typename NodeType>
+SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
+                               size_t depth) {
+  constexpr bool sortKeys = (serializeFlags & kSerializeSortKeys) != 0;
+
+  if (node->IsObject()) {
+    size_t count = node->Size();
+    if (count == 0) {
+      wb.Grow(2);
+      wb.PushUnsafe("{}", 2);
+      return kErrorNone;
+    }
+
+    wb.Grow(2);
+    wb.PushUnsafe<char>('{');
+    wb.PushUnsafe<char>('\n');
+
+    auto begin = node->CMemberBegin();
+
+    if (sortKeys) {
+      // Collect and sort members by key
+      std::vector<decltype(begin)> members(count);
+      for (size_t i = 0; i < count; ++i) {
+        members[i] = begin + i;
+      }
+      std::sort(members.begin(), members.end(),
+                [](decltype(begin) a, decltype(begin) b) {
+                  return a->name.GetStringView() < b->name.GetStringView();
+                });
+
+      for (size_t i = 0; i < count; ++i) {
+        const auto& member = *members[i];
+        if (!member.name.IsString()) {
+          return kSerErrorInvalidObjKey;
+        }
+
+        WriteIndent(wb, depth + 1);
+
+        // Serialize key
+        size_t str_len = member.name.Size();
+        long inc_len = str_len * 6 + 32 + 4;
+        wb.Grow(inc_len);
+        const char* str_ptr = member.name.GetStringView().data();
+        ssize_t rn =
+            internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
+        wb.PushSizeUnsafe<char>(rn);
+        wb.PushUnsafe(": ", 2);
+
+        // Serialize value
+        SonicError err =
+            SerializePrettyValue<serializeFlags>(&member.value, wb, depth + 1);
+        if (err != kErrorNone) return err;
+
+        if (i < count - 1) {
+          wb.Grow(2);
+          wb.PushUnsafe<char>(',');
+          wb.PushUnsafe<char>('\n');
+        } else {
+          wb.Grow(1);
+          wb.PushUnsafe<char>('\n');
+        }
+      }
+    } else {
+      for (size_t i = 0; i < count; ++i) {
+        const auto& member = *(begin + i);
+        if (!member.name.IsString()) {
+          return kSerErrorInvalidObjKey;
+        }
+
+        WriteIndent(wb, depth + 1);
+
+        // Serialize key
+        size_t str_len = member.name.Size();
+        long inc_len = str_len * 6 + 32 + 4;
+        wb.Grow(inc_len);
+        const char* str_ptr = member.name.GetStringView().data();
+        ssize_t rn =
+            internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
+        wb.PushSizeUnsafe<char>(rn);
+        wb.PushUnsafe(": ", 2);
+
+        // Serialize value
+        SonicError err =
+            SerializePrettyValue<serializeFlags>(&member.value, wb, depth + 1);
+        if (err != kErrorNone) return err;
+
+        if (i < count - 1) {
+          wb.Grow(2);
+          wb.PushUnsafe<char>(',');
+          wb.PushUnsafe<char>('\n');
+        } else {
+          wb.Grow(1);
+          wb.PushUnsafe<char>('\n');
+        }
+      }
+    }
+
+    WriteIndent(wb, depth);
+    wb.Grow(1);
+    wb.PushUnsafe<char>('}');
+  } else if (node->IsArray()) {
+    size_t count = node->Size();
+    if (count == 0) {
+      wb.Grow(2);
+      wb.PushUnsafe("[]", 2);
+      return kErrorNone;
+    }
+
+    wb.Grow(2);
+    wb.PushUnsafe<char>('[');
+    wb.PushUnsafe<char>('\n');
+
+    auto begin = node->CBegin();
+    for (size_t i = 0; i < count; ++i) {
+      WriteIndent(wb, depth + 1);
+
+      SonicError err =
+          SerializePrettyValue<serializeFlags>(&*(begin + i), wb, depth + 1);
+      if (err != kErrorNone) return err;
+
+      if (i < count - 1) {
+        wb.Grow(2);
+        wb.PushUnsafe<char>(',');
+        wb.PushUnsafe<char>('\n');
+      } else {
+        wb.Grow(1);
+        wb.PushUnsafe<char>('\n');
+      }
+    }
+
+    WriteIndent(wb, depth);
+    wb.Grow(1);
+    wb.PushUnsafe<char>(']');
+  } else {
+    return SerializePrettyValue<serializeFlags>(node, wb, depth);
+  }
+
+  return kErrorNone;
+}
+
 template <unsigned serializeFlags, typename NodeType>
 sonic_force_inline SonicError SerializeImpl(const NodeType* node,
                                             WriteBuffer& wb) {
+  // Use pretty serialization path when kSerializePretty is set
+  constexpr bool prettyPrint = (serializeFlags & kSerializePretty) != 0;
+  if (prettyPrint) {
+    wb.Clear();
+    constexpr size_t kExpectPrettyRatio = 24;  // More space for indentation
+    size_t node_nums = node->IsContainer() ? node->Size() : 1;
+    size_t estimate = node_nums * kExpectPrettyRatio + 64;
+    wb.Reserve(estimate);
+    return SerializePrettyImpl<serializeFlags>(node, wb, 0);
+  }
+
   // Use sorted serialization path when kSerializeSortKeys is set
   constexpr bool sortKeys = (serializeFlags & kSerializeSortKeys) != 0;
   if (sortKeys) {

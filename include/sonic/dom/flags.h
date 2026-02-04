@@ -27,4 +27,5 @@ enum ParseFlag {
 enum SerializeFlags {
   kSerializeDefault = 0,
   kSerializeSortKeys = 1,  // Sort object keys alphabetically
+  kSerializePretty = 2,    // Pretty-print with indentation and newlines
 };

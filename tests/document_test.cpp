@@ -621,6 +621,79 @@ TYPED_TEST(DocumentTest, SerializeSort) {
             R"({"outer_a":{"b":4,"y":3},"outer_z":{"a":2,"z":1}})");
 }
 
+TYPED_TEST(DocumentTest, SerializePretty) {
+  using Document = TypeParam;
+  using NodeType = typename Document::NodeType;
+  using Allocator = typename Document::AllocatorType;
+
+  // Test simple object
+  Document doc;
+  doc.SetObject();
+  Allocator& alloc = doc.GetAllocator();
+
+  doc.AddMember("name", NodeType("test"), alloc);
+  doc.AddMember("value", NodeType(42), alloc);
+
+  std::string pretty = doc.template Dump<kSerializePretty>();
+  std::string expected = "{\n  \"name\": \"test\",\n  \"value\": 42\n}";
+  EXPECT_EQ(pretty, expected);
+
+  // Test array
+  Document arr_doc;
+  arr_doc.SetArray();
+  Allocator& alloc2 = arr_doc.GetAllocator();
+  arr_doc.PushBack(NodeType(1), alloc2);
+  arr_doc.PushBack(NodeType(2), alloc2);
+  arr_doc.PushBack(NodeType(3), alloc2);
+
+  std::string arr_pretty = arr_doc.template Dump<kSerializePretty>();
+  std::string arr_expected = "[\n  1,\n  2,\n  3\n]";
+  EXPECT_EQ(arr_pretty, arr_expected);
+
+  // Test nested structure
+  Document nested;
+  nested.SetObject();
+  Allocator& alloc3 = nested.GetAllocator();
+
+  NodeType inner;
+  inner.SetObject();
+  inner.AddMember("a", NodeType(1), alloc3);
+  nested.AddMember("obj", std::move(inner), alloc3);
+
+  NodeType arr;
+  arr.SetArray();
+  arr.PushBack(NodeType(true), alloc3);
+  arr.PushBack(NodeType(false), alloc3);
+  nested.AddMember("arr", std::move(arr), alloc3);
+
+  std::string nested_pretty = nested.template Dump<kSerializePretty>();
+  std::string nested_expected =
+      "{\n  \"obj\": {\n    \"a\": 1\n  },\n  \"arr\": [\n    true,\n    "
+      "false\n  ]\n}";
+  EXPECT_EQ(nested_pretty, nested_expected);
+
+  // Test empty containers
+  Document empty_obj;
+  empty_obj.SetObject();
+  EXPECT_EQ(empty_obj.template Dump<kSerializePretty>(), "{}");
+
+  Document empty_arr;
+  empty_arr.SetArray();
+  EXPECT_EQ(empty_arr.template Dump<kSerializePretty>(), "[]");
+
+  // Test pretty + sorted combination
+  Document combo;
+  combo.SetObject();
+  Allocator& alloc4 = combo.GetAllocator();
+  combo.AddMember("z", NodeType(1), alloc4);
+  combo.AddMember("a", NodeType(2), alloc4);
+
+  std::string combo_pretty =
+      combo.template Dump<kSerializePretty | kSerializeSortKeys>();
+  std::string combo_expected = "{\n  \"a\": 2,\n  \"z\": 1\n}";
+  EXPECT_EQ(combo_pretty, combo_expected);
+}
+
 TYPED_TEST(DocumentTest, SonicErrorInvalidKey) {
   using DNode = typename TypeParam::NodeType;
   auto iter = this->doc_.MemberBegin();

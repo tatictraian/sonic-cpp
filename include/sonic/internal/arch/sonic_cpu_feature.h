@@ -37,6 +37,10 @@
 #if defined(__AVX2__)
 #define SONIC_HAVE_AVX2
 #endif
+// SSE path requires SSE 4.1 minimum (for _mm_max_epi8, _mm_testz_si128, etc.)
+#if defined(SONIC_HAVE_SSE) && !defined(SONIC_HAVE_AVX2) && !defined(SONIC_HAVE_SSE4_1)
+#error "sonic-cpp SSE path requires SSE 4.1. Compile with -msse4.1 or higher."
+#endif
 #else
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define SONIC_HAVE_NEON
