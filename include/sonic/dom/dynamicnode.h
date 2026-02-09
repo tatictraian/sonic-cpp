@@ -120,6 +120,25 @@ class DNode : public GenericNode<DNode<Allocator>> {
         }
         break;
       }
+      case kRaw: {
+        if (rhs.GetType() == kRawFree) {
+          // Deep copy: allocate and copy the raw JSON data
+          size_t len = rhs.Size();
+          char* p = static_cast<char*>(alloc.Malloc(len));
+          if (p) {
+            std::memcpy(p, rhs.GetRaw().data(), len);
+            this->raw.p = p;
+            this->setLength(len, kRawFree);
+          } else {
+            this->raw.p = "";
+            this->setLength(0, kRawConst);
+          }
+        } else {
+          // kRawConst: just copy the pointer (not owned)
+          std::memcpy(&(this->data), &rhs, sizeof(this->data));
+        }
+        break;
+      }
       default:
         std::memcpy(&(this->data), &rhs, sizeof(this->data));
         break;
@@ -204,6 +223,10 @@ class DNode : public GenericNode<DNode<Allocator>> {
       case kStringFree:
       case kStringConst:
         return this->GetStringView() == rhs.GetStringView();
+
+      case kRawConst:
+      case kRawFree:
+        return this->GetRaw() == rhs.GetRaw();
 
       case kReal:
       case kSint:

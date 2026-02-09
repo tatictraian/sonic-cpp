@@ -18,6 +18,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "sonic/dom/flags.h"
@@ -32,6 +33,36 @@ namespace sonic_json {
 
 namespace internal {
 
+// Small-buffer threshold for sorting object members on stack.
+// Objects with <= kSmallObjThreshold members avoid heap allocation.
+constexpr size_t kSmallObjThreshold = 32;
+
+// Collect member iterators and sort by key, using stack buffer for small
+// objects to avoid heap allocation in the common case.
+template <typename MemberIter, typename Func>
+sonic_force_inline void SortedMemberVisit(MemberIter begin, size_t count,
+                                          Func&& func) {
+  MemberIter small_buf[kSmallObjThreshold];
+  MemberIter* members;
+  std::vector<MemberIter> heap_buf;
+
+  if (count <= kSmallObjThreshold) {
+    members = small_buf;
+  } else {
+    heap_buf.resize(count);
+    members = heap_buf.data();
+  }
+
+  for (size_t i = 0; i < count; ++i) {
+    members[i] = begin + i;
+  }
+  std::sort(members, members + count,
+            [](MemberIter a, MemberIter b) {
+              return a->name.GetStringView() < b->name.GetStringView();
+            });
+  func(members, count);
+}
+
 // Forward declaration for recursive sorted serialization
 template <unsigned serializeFlags, typename NodeType>
 SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb);
@@ -41,10 +72,13 @@ template <unsigned serializeFlags, typename NodeType>
 SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
                                size_t depth);
 
-// Helper to serialize a single value (used by sorted serialization)
-template <unsigned serializeFlags, typename NodeType>
-sonic_force_inline SonicError SerializeValue(const NodeType* node,
-                                             WriteBuffer& wb) {
+// Unified helper to serialize a single value.
+// When kPretty=false, recurses into SerializeSortedImpl for containers.
+// When kPretty=true, recurses into SerializePrettyImpl with depth tracking.
+template <unsigned serializeFlags, bool kPretty, typename NodeType>
+sonic_force_inline SonicError SerializeValueImpl(const NodeType* node,
+                                                 WriteBuffer& wb,
+                                                 size_t depth) {
   constexpr size_t kNumberSize = 33;
   ssize_t rn = 0;
   TypeFlag type = node->GetType();
@@ -80,7 +114,11 @@ sonic_force_inline SonicError SerializeValue(const NodeType* node,
     wb.Grow(4);
     wb.PushUnsafe("null", 4);
   } else if (node->IsObject() || node->IsArray()) {
-    return SerializeSortedImpl<serializeFlags>(node, wb);
+    if (kPretty) {
+      return SerializePrettyImpl<serializeFlags>(node, wb, depth);
+    } else {
+      return SerializeSortedImpl<serializeFlags>(node, wb);
+    }
   } else if (node->IsRaw()) {
     size_t str_len = node->Size();
     wb.Grow(str_len);
@@ -101,47 +139,37 @@ SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb) {
     size_t count = node->Size();
     if (count > 0) {
       auto begin = node->CMemberBegin();
+      SonicError sort_err = kErrorNone;
 
-      // Collect member pointers and sort by key
-      std::vector<decltype(begin)> members(count);
-      for (size_t i = 0; i < count; ++i) {
-        members[i] = begin + i;
-      }
-
-      std::sort(members.begin(), members.end(),
-                [](decltype(begin) a, decltype(begin) b) {
-                  return a->name.GetStringView() < b->name.GetStringView();
-                });
-
-      // Serialize members in sorted order
-      for (size_t i = 0; i < count; ++i) {
-        const auto& member = *members[i];
-
-        // Validate key is a string
-        if (!member.name.IsString()) {
-          return kSerErrorInvalidObjKey;
-        }
-
-        // Serialize key
-        size_t str_len = member.name.Size();
-        long inc_len = str_len * 6 + 32 + 3;
-        wb.Grow(inc_len);
-        const char* str_ptr = member.name.GetStringView().data();
-        ssize_t rn =
-            internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
-        wb.PushSizeUnsafe<char>(rn);
-        wb.PushUnsafe<char>(':');
-
-        // Serialize value
-        SonicError err = SerializeValue<serializeFlags>(&member.value, wb);
-        if (err != kErrorNone) return err;
-
-        // Add comma if not last
-        if (i < count - 1) {
-          wb.Grow(1);
-          wb.PushUnsafe<char>(',');
-        }
-      }
+      SortedMemberVisit(begin, count,
+          [&](decltype(begin)* members, size_t cnt) {
+            for (size_t i = 0; i < cnt; ++i) {
+              const auto& member = *members[i];
+              if (!member.name.IsString()) {
+                sort_err = kSerErrorInvalidObjKey;
+                return;
+              }
+              size_t str_len = member.name.Size();
+              long inc_len = str_len * 6 + 32 + 3;
+              wb.Grow(inc_len);
+              const char* str_ptr = member.name.GetStringView().data();
+              ssize_t rn = internal::Quote(str_ptr, str_len, wb.End<char>()) -
+                           wb.End<char>();
+              wb.PushSizeUnsafe<char>(rn);
+              wb.PushUnsafe<char>(':');
+              SonicError err =
+                  SerializeValueImpl<serializeFlags, false>(&member.value, wb, 0);
+              if (err != kErrorNone) {
+                sort_err = err;
+                return;
+              }
+              if (i < cnt - 1) {
+                wb.Grow(1);
+                wb.PushUnsafe<char>(',');
+              }
+            }
+          });
+      if (sort_err != kErrorNone) return sort_err;
     }
 
     wb.Grow(1);
@@ -154,7 +182,7 @@ SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb) {
     if (count > 0) {
       auto begin = node->CBegin();
       for (size_t i = 0; i < count; ++i) {
-        SonicError err = SerializeValue<serializeFlags>(&*(begin + i), wb);
+        SonicError err = SerializeValueImpl<serializeFlags, false>(&*(begin + i), wb, 0);
         if (err != kErrorNone) return err;
 
         // Add comma if not last
@@ -169,7 +197,7 @@ SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb) {
     wb.PushUnsafe<char>(']');
   } else {
     // Single value
-    return SerializeValue<serializeFlags>(node, wb);
+    return SerializeValueImpl<serializeFlags, false>(node, wb, 0);
   }
 
   return kErrorNone;
@@ -179,61 +207,11 @@ SonicError SerializeSortedImpl(const NodeType* node, WriteBuffer& wb) {
 sonic_force_inline void WriteIndent(WriteBuffer& wb, size_t depth) {
   constexpr size_t kIndentSize = 2;  // 2 spaces per level
   size_t spaces = depth * kIndentSize;
-  wb.Grow(spaces);
-  for (size_t i = 0; i < spaces; ++i) {
-    wb.PushUnsafe<char>(' ');
+  if (spaces > 0) {
+    wb.Grow(spaces);
+    std::memset(wb.End<char>(), ' ', spaces);
+    wb.PushSizeUnsafe<char>(spaces);
   }
-}
-
-// Helper to serialize a single value with pretty printing
-template <unsigned serializeFlags, typename NodeType>
-sonic_force_inline SonicError SerializePrettyValue(const NodeType* node,
-                                                   WriteBuffer& wb,
-                                                   size_t depth) {
-  constexpr size_t kNumberSize = 33;
-  ssize_t rn = 0;
-  TypeFlag type = node->GetType();
-
-  if (node->IsString()) {
-    size_t str_len = node->Size();
-    long inc_len = str_len * 6 + 32 + 3;
-    wb.Grow(inc_len);
-    const char* str_ptr = node->GetStringView().data();
-    rn = internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
-    wb.PushSizeUnsafe<char>(rn);
-  } else if (node->IsNumber()) {
-    wb.Grow(kNumberSize);
-    if (type == kSint) {
-      rn = internal::I64toa(wb.End<char>(), node->GetInt64()) - wb.End<char>();
-    } else if (type == kUint) {
-      rn = internal::U64toa(wb.End<char>(), node->GetUint64()) - wb.End<char>();
-    } else {
-      rn = internal::F64toa(wb.End<char>(), node->GetDouble());
-      if (rn <= 0) return kSerErrorInfinity;
-    }
-    sonic_assert(rn > 0 && rn <= 32);
-    wb.PushSizeUnsafe<char>(rn);
-  } else if (type == kTrue || type == kFalse) {
-    if (type == kFalse) {
-      wb.Grow(5);
-      wb.PushUnsafe("false", 5);
-    } else {
-      wb.Grow(4);
-      wb.PushUnsafe("true", 4);
-    }
-  } else if (type == kNull) {
-    wb.Grow(4);
-    wb.PushUnsafe("null", 4);
-  } else if (node->IsObject() || node->IsArray()) {
-    return SerializePrettyImpl<serializeFlags>(node, wb, depth);
-  } else if (node->IsRaw()) {
-    size_t str_len = node->Size();
-    wb.Grow(str_len);
-    wb.PushUnsafe(node->GetRaw().data(), str_len);
-  } else {
-    return kSerErrorUnsupportedType;
-  }
-  return kErrorNone;
 }
 
 // Recursive implementation for pretty serialization
@@ -257,48 +235,46 @@ SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
     auto begin = node->CMemberBegin();
 
     if (sortKeys) {
-      // Collect and sort members by key
-      std::vector<decltype(begin)> members(count);
-      for (size_t i = 0; i < count; ++i) {
-        members[i] = begin + i;
-      }
-      std::sort(members.begin(), members.end(),
-                [](decltype(begin) a, decltype(begin) b) {
-                  return a->name.GetStringView() < b->name.GetStringView();
-                });
+      SonicError sort_err = kErrorNone;
 
-      for (size_t i = 0; i < count; ++i) {
-        const auto& member = *members[i];
-        if (!member.name.IsString()) {
-          return kSerErrorInvalidObjKey;
-        }
+      SortedMemberVisit(begin, count,
+          [&](decltype(begin)* members, size_t cnt) {
+            for (size_t i = 0; i < cnt; ++i) {
+              const auto& member = *members[i];
+              if (!member.name.IsString()) {
+                sort_err = kSerErrorInvalidObjKey;
+                return;
+              }
 
-        WriteIndent(wb, depth + 1);
+              WriteIndent(wb, depth + 1);
 
-        // Serialize key
-        size_t str_len = member.name.Size();
-        long inc_len = str_len * 6 + 32 + 4;
-        wb.Grow(inc_len);
-        const char* str_ptr = member.name.GetStringView().data();
-        ssize_t rn =
-            internal::Quote(str_ptr, str_len, wb.End<char>()) - wb.End<char>();
-        wb.PushSizeUnsafe<char>(rn);
-        wb.PushUnsafe(": ", 2);
+              size_t str_len = member.name.Size();
+              long inc_len = str_len * 6 + 32 + 4;
+              wb.Grow(inc_len);
+              const char* str_ptr = member.name.GetStringView().data();
+              ssize_t rn = internal::Quote(str_ptr, str_len, wb.End<char>()) -
+                           wb.End<char>();
+              wb.PushSizeUnsafe<char>(rn);
+              wb.PushUnsafe(": ", 2);
 
-        // Serialize value
-        SonicError err =
-            SerializePrettyValue<serializeFlags>(&member.value, wb, depth + 1);
-        if (err != kErrorNone) return err;
+              SonicError err = SerializeValueImpl<serializeFlags, true>(
+                  &member.value, wb, depth + 1);
+              if (err != kErrorNone) {
+                sort_err = err;
+                return;
+              }
 
-        if (i < count - 1) {
-          wb.Grow(2);
-          wb.PushUnsafe<char>(',');
-          wb.PushUnsafe<char>('\n');
-        } else {
-          wb.Grow(1);
-          wb.PushUnsafe<char>('\n');
-        }
-      }
+              if (i < cnt - 1) {
+                wb.Grow(2);
+                wb.PushUnsafe<char>(',');
+                wb.PushUnsafe<char>('\n');
+              } else {
+                wb.Grow(1);
+                wb.PushUnsafe<char>('\n');
+              }
+            }
+          });
+      if (sort_err != kErrorNone) return sort_err;
     } else {
       for (size_t i = 0; i < count; ++i) {
         const auto& member = *(begin + i);
@@ -320,7 +296,7 @@ SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
 
         // Serialize value
         SonicError err =
-            SerializePrettyValue<serializeFlags>(&member.value, wb, depth + 1);
+            SerializeValueImpl<serializeFlags, true>(&member.value, wb, depth + 1);
         if (err != kErrorNone) return err;
 
         if (i < count - 1) {
@@ -354,7 +330,7 @@ SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
       WriteIndent(wb, depth + 1);
 
       SonicError err =
-          SerializePrettyValue<serializeFlags>(&*(begin + i), wb, depth + 1);
+          SerializeValueImpl<serializeFlags, true>(&*(begin + i), wb, depth + 1);
       if (err != kErrorNone) return err;
 
       if (i < count - 1) {
@@ -371,7 +347,7 @@ SonicError SerializePrettyImpl(const NodeType* node, WriteBuffer& wb,
     wb.Grow(1);
     wb.PushUnsafe<char>(']');
   } else {
-    return SerializePrettyValue<serializeFlags>(node, wb, depth);
+    return SerializeValueImpl<serializeFlags, true>(node, wb, depth);
   }
 
   return kErrorNone;

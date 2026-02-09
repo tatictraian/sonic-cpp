@@ -852,4 +852,99 @@ TYPED_TEST(NodeTest, SetRaw) {
   }
 }
 
+TYPED_TEST(NodeTest, RawNodeEquality) {
+  using NodeType = TypeParam;
+  using Allocator = typename NodeType::alloc_type;
+  Allocator alloc;
+
+  // Two kRawConst nodes with same content should be equal
+  {
+    const char* json = R"({"a":1})";
+    NodeType a, b;
+    a.SetRaw(json, std::strlen(json));
+    b.SetRaw(json, std::strlen(json));
+    EXPECT_EQ(a, b);
+  }
+
+  // Two raw nodes with different content should NOT be equal
+  {
+    const char* json1 = R"({"a":1})";
+    const char* json2 = R"({"b":2})";
+    NodeType a, b;
+    a.SetRaw(json1, std::strlen(json1));
+    b.SetRaw(json2, std::strlen(json2));
+    EXPECT_NE(a, b);
+  }
+
+  // kRawConst vs kRawFree with same content should be equal
+  {
+    const char* json = R"([1,2,3])";
+    NodeType a, b;
+    a.SetRaw(json, std::strlen(json));
+    b.SetRaw(json, std::strlen(json), alloc);
+    EXPECT_EQ(a, b);
+  }
+
+  // Two kRawFree nodes with same content should be equal
+  {
+    std::string json = R"({"x":"y"})";
+    NodeType a, b;
+    a.SetRaw(json.data(), json.size(), alloc);
+    b.SetRaw(json.data(), json.size(), alloc);
+    EXPECT_EQ(a, b);
+  }
+
+  // Two kRawFree nodes with different content should NOT be equal
+  {
+    std::string json1 = R"([1])";
+    std::string json2 = R"([2])";
+    NodeType a, b;
+    a.SetRaw(json1.data(), json1.size(), alloc);
+    b.SetRaw(json2.data(), json2.size(), alloc);
+    EXPECT_NE(a, b);
+  }
+}
+
+TYPED_TEST(NodeTest, RawNodeCopy) {
+  using NodeType = TypeParam;
+  using Allocator = typename NodeType::alloc_type;
+  Allocator alloc;
+
+  // Copy a kRawFree node — should deep copy, not double-free
+  {
+    std::string json = R"({"nested":[1,2,3]})";
+    NodeType original;
+    original.SetRaw(json.data(), json.size(), alloc);
+    EXPECT_TRUE(original.IsRaw());
+
+    // Deep copy via copy constructor
+    NodeType copy(original, alloc);
+    EXPECT_TRUE(copy.IsRaw());
+    EXPECT_EQ(copy.GetRaw(), original.GetRaw());
+    // Pointers should be different (independent copies)
+    EXPECT_NE(copy.GetRaw().data(), original.GetRaw().data());
+
+    // Both should serialize correctly
+    WriteBuffer wb1, wb2;
+    original.Serialize(wb1);
+    copy.Serialize(wb2);
+    EXPECT_EQ(std::string(wb1.ToString()), json);
+    EXPECT_EQ(std::string(wb2.ToString()), json);
+  }
+
+  // Copy a kRawConst node — should share pointer (no ownership)
+  {
+    const char* json = R"([true,false])";
+    NodeType original;
+    original.SetRaw(json, std::strlen(json));
+    EXPECT_TRUE(original.IsRaw());
+
+    NodeType copy(original, alloc);
+    EXPECT_TRUE(copy.IsRaw());
+    EXPECT_EQ(copy.GetRaw(), original.GetRaw());
+    // Pointers should be the same (shared, not owned)
+    EXPECT_EQ(copy.GetRaw().data(), original.GetRaw().data());
+  }
+}
+
 }  // namespace
